@@ -1,6 +1,6 @@
 public class ServerInterceptor {
     public ServerInterceptor() {
-        System.out.println("[Server] MITM Attack mode - AES-CBC modification");
+        System.out.println("[Server] MITM Attack mode - testing AES-GCM integrity");
     }
 
     public String onMessageRelay(String message, int fromClient, int toClient) {
