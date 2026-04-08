@@ -2,7 +2,6 @@ import java.io.*;
 import java.net.*;
 import java.util.Scanner;
 
-
 public class Client {
     private static final String SERVER_HOST = "localhost";
     private static final int SERVER_PORT = 8888;
@@ -13,14 +12,15 @@ public class Client {
     private Interceptor interceptor;
     private volatile boolean running;
 
-    public Client() {
-        this.interceptor = new Interceptor();
+    public Client(String password) {
+        this.interceptor = new Interceptor(password);
         this.running = true;
     }
 
     public static void main(String[] args) {
         System.out.println("Starting client ...");
-        Client client = new Client();
+        String password = (args.length > 0) ? args[0] : "default_password";
+        Client client = new Client(password);
         client.start();
     }
 
@@ -35,7 +35,6 @@ public class Client {
             input = new BufferedReader(new InputStreamReader(socket.getInputStream()));
             output = new PrintWriter(socket.getOutputStream(), true);
 
-            // Wait for server's READY signal (sent when both clients are connected)
             System.out.println("Waiting for other client to connect...");
             String readySignal = input.readLine();
             if (!"READY".equals(readySignal)) {
@@ -66,21 +65,15 @@ public class Client {
 
     private void handleUserInput() {
         Scanner scanner = new Scanner(System.in);
-
         try {
             while (running) {
                 String message = scanner.nextLine();
-
                 if (message.equalsIgnoreCase("exit")) {
                     System.out.println("Disconnecting...");
                     running = false;
                     break;
                 }
-
-                if (message.trim().isEmpty()) {
-                    continue;
-                }
-
+                if (message.trim().isEmpty()) continue;
                 String processedMessage = interceptor.beforeSend(message);
                 output.println(processedMessage);
                 System.out.println("You: " + message);
@@ -92,7 +85,6 @@ public class Client {
 
     private void cleanup() {
         running = false;
-
         try {
             if (input != null) input.close();
             if (output != null) output.close();
@@ -100,7 +92,6 @@ public class Client {
         } catch (IOException e) {
             System.err.println("Error during cleanup: " + e.getMessage());
         }
-
         System.out.println("Disconnected from server.");
     }
 
@@ -109,16 +100,12 @@ public class Client {
         public void run() {
             try {
                 String receivedMessage;
-
                 while (running && (receivedMessage = input.readLine()) != null) {
                     String decryptedMessage = interceptor.afterReceive(receivedMessage);
                     System.out.println("Other: " + decryptedMessage);
                 }
-
             } catch (IOException e) {
-                if (running) {
-                    System.err.println("Error receiving message: " + e.getMessage());
-                }
+                if (running) System.err.println("Error receiving message: " + e.getMessage());
             }
         }
     }
