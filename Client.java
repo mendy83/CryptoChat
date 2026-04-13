@@ -12,15 +12,15 @@ public class Client {
     private Interceptor interceptor;
     private volatile boolean running;
 
-    public Client(String password) {
-        this.interceptor = new Interceptor(password);
+    public Client() {
+        // Plus de mot de passe : la clé est établie via ECDH au handshake
+        this.interceptor = new Interceptor();
         this.running = true;
     }
 
     public static void main(String[] args) {
         System.out.println("Starting client ...");
-        String password = (args.length > 0) ? args[0] : "default_password";
-        Client client = new Client(password);
+        Client client = new Client();
         client.start();
     }
 
