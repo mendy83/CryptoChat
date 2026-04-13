@@ -12,15 +12,18 @@ public class Client {
     private Interceptor interceptor;
     private volatile boolean running;
 
-    public Client() {
-        // Plus de mot de passe : la clé est établie via ECDH au handshake
-        this.interceptor = new Interceptor();
+    public Client(String privateKeyPath, String publicKeyPath) {
+        this.interceptor = new Interceptor(privateKeyPath, publicKeyPath);
         this.running = true;
     }
 
     public static void main(String[] args) {
+        if (args.length < 2) {
+            System.err.println("Usage: java Client <privateKeyPath> <publicKeyPath>");
+            System.exit(1);
+        }
         System.out.println("Starting client ...");
-        Client client = new Client();
+        Client client = new Client(args[0], args[1]);
         client.start();
     }
 
