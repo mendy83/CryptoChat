@@ -3,34 +3,36 @@ import java.nio.file.*;
 import javax.crypto.*;
 import javax.crypto.spec.*;
 import java.security.*;
+import java.security.cert.*;
 import java.security.spec.*;
 import java.util.Base64;
 
 public class Interceptor {
 
-    private PrivateKey myLongTermPrivateKey;
-    private PublicKey myLongTermPublicKey;
-    // La clé long terme de l'autre sera reçue pendant le handshake
-    // C'est la VULNÉRABILITÉ de cette étape : on lui fait confiance aveuglément
-    private PublicKey otherLongTermPublicKey;
-
+    private PrivateKey myPrivateKey;
+    private X509Certificate myCert;
+    private X509Certificate caCert;
     private SecretKey aesKey;
+
     private static final int GCM_TAG_LENGTH = 128;
     private static final int GCM_IV_LENGTH = 12;
 
-    public Interceptor(String privateKeyPath, String publicKeyPath) {
+    public Interceptor(String privateKeyPath, String myCertPath, String caCertPath) {
         try {
-            this.myLongTermPrivateKey = loadPrivateKey(privateKeyPath);
-            this.myLongTermPublicKey = loadPublicKey(publicKeyPath);
-            System.out.println("[Interceptor] Long-term ECDSA keys loaded.");
+            this.myPrivateKey = loadPrivateKey(privateKeyPath);
+            this.myCert = loadCertificate(myCertPath);
+            this.caCert = loadCertificate(caCertPath);
+            System.out.println("[Interceptor] Keys and certificates loaded.");
+            System.out.println("[Interceptor] My identity: "
+                + myCert.getSubjectX500Principal().getName());
         } catch (Exception e) {
-            throw new RuntimeException("Failed to load keys: " + e.getMessage(), e);
+            throw new RuntimeException("Failed to load keys/certs: " + e.getMessage(), e);
         }
     }
 
     public void onHandshake(BufferedReader input, PrintWriter output) throws IOException {
         try {
-            System.out.println("[Interceptor] Starting ECDH + ECDSA handshake...");
+            System.out.println("[Interceptor] Starting ECDH + Certificate handshake...");
 
             // ÉTAPE 1 : Générer une paire de clés ECDH éphémère
             KeyPairGenerator keyPairGen = KeyPairGenerator.getInstance("EC");
@@ -39,39 +41,51 @@ public class Interceptor {
             PublicKey myEphemeralPublic = myEphemeralKeyPair.getPublic();
             PrivateKey myEphemeralPrivate = myEphemeralKeyPair.getPrivate();
 
-            // ÉTAPE 2 : Envoyer notre clé publique LONG TERME
-            // Elle transite par le réseau → l'attaquant peut la remplacer
-            String myLongTermPubB64 = Base64.getEncoder()
-                .encodeToString(myLongTermPublicKey.getEncoded());
-            output.println(myLongTermPubB64);
-            System.out.println("[Interceptor] Sent long-term public key.");
+            // ÉTAPE 2 : Envoyer notre certificat X.509
+            // Le certificat contient : notre clé publique long terme + identité
+            // + signature de l'AC → le destinataire peut tout vérifier
+            byte[] myCertBytes = myCert.getEncoded();
+            output.println(Base64.getEncoder().encodeToString(myCertBytes));
+            System.out.println("[Interceptor] Sent my certificate.");
 
-            // ÉTAPE 3 : Recevoir la clé publique long terme de l'autre
-            // VULNÉRABILITÉ : on accepte cette clé sans vérifier son identité
-            String otherLongTermPubB64 = input.readLine();
-            if (otherLongTermPubB64 == null) {
-                throw new IOException("Connection closed during handshake");
+            // ÉTAPE 3 : Recevoir le certificat de l'autre client
+            String otherCertB64 = input.readLine();
+            if (otherCertB64 == null) throw new IOException("Connection closed");
+
+            byte[] otherCertBytes = Base64.getDecoder().decode(otherCertB64);
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            X509Certificate otherCert = (X509Certificate) cf.generateCertificate(
+                new ByteArrayInputStream(otherCertBytes));
+
+            // ÉTAPE 4 : Vérifier le certificat reçu avec la clé publique de l'AC
+            // Si l'AC n'a pas signé ce certificat → CertificateException → refus
+            // Si la date est expirée → CertificateExpiredException → refus
+            try {
+                otherCert.verify(caCert.getPublicKey());
+                otherCert.checkValidity();
+            } catch (Exception e) {
+                throw new IOException(
+                    "[SECURITY ALERT] Invalid certificate! MitM detected! " + e.getMessage());
             }
-            KeyFactory kf = KeyFactory.getInstance("EC");
-            byte[] otherLongTermPubBytes = Base64.getDecoder().decode(otherLongTermPubB64);
-            this.otherLongTermPublicKey = kf.generatePublic(
-                new X509EncodedKeySpec(otherLongTermPubBytes));
-            System.out.println("[Interceptor] Received other long-term public key " +
-                "(WARNING: not certified!)");
 
-            // ÉTAPE 4 : Signer notre clé éphémère avec notre clé privée long terme
+            // Afficher l'identité certifiée du client distant
+            String otherIdentity = otherCert.getSubjectX500Principal().getName();
+            System.out.println("[Interceptor] Certificate VALID!");
+            System.out.println("[Interceptor] Talking to: " + otherIdentity);
+
+            // ÉTAPE 5 : Signer notre clé éphémère avec notre clé privée long terme
             byte[] myEphemeralPublicBytes = myEphemeralPublic.getEncoded();
             Signature signer = Signature.getInstance("SHA256withECDSA");
-            signer.initSign(myLongTermPrivateKey);
+            signer.initSign(myPrivateKey);
             signer.update(myEphemeralPublicBytes);
             byte[] mySignature = signer.sign();
 
-            // ÉTAPE 5 : Envoyer clé éphémère + signature
+            // ÉTAPE 6 : Envoyer clé éphémère + signature
             output.println(Base64.getEncoder().encodeToString(myEphemeralPublicBytes));
             output.println(Base64.getEncoder().encodeToString(mySignature));
             System.out.println("[Interceptor] Sent ephemeral key + ECDSA signature.");
 
-            // ÉTAPE 6 : Recevoir clé éphémère + signature de l'autre
+            // ÉTAPE 7 : Recevoir clé éphémère + signature de l'autre
             String otherEphemeralKeyB64 = input.readLine();
             String otherSignatureB64 = input.readLine();
             if (otherEphemeralKeyB64 == null || otherSignatureB64 == null) {
@@ -81,24 +95,21 @@ public class Interceptor {
             byte[] otherEphemeralKeyBytes = Base64.getDecoder().decode(otherEphemeralKeyB64);
             byte[] otherSignatureBytes = Base64.getDecoder().decode(otherSignatureB64);
 
-            // ÉTAPE 7 : Vérifier la signature avec la clé long terme REÇUE
-            // On vérifie que la clé éphémère a bien été signée par
-            // le propriétaire de la clé long terme reçue.
-            // MAIS on ne sait pas si cette clé long terme appartient vraiment
-            // à notre interlocuteur → l'attaquant peut substituer la sienne !
+            // ÉTAPE 8 : Vérifier la signature avec la clé publique du certificat vérifié
+            // La clé vient du certificat déjà authentifié par l'AC → confiance totale
+            PublicKey otherLongTermPub = otherCert.getPublicKey();
             Signature verifier = Signature.getInstance("SHA256withECDSA");
-            verifier.initVerify(otherLongTermPublicKey);
+            verifier.initVerify(otherLongTermPub);
             verifier.update(otherEphemeralKeyBytes);
             boolean isValid = verifier.verify(otherSignatureBytes);
 
             if (!isValid) {
-                throw new IOException(
-                    "[SECURITY ALERT] Signature FAILED! Possible MitM attack!");
+                throw new IOException("[SECURITY ALERT] Signature verification FAILED!");
             }
-            System.out.println("[Interceptor] Signature verified (key not certified - " +
-                "MitM still possible!)");
+            System.out.println("[Interceptor] Signature verified. Secure channel established!");
 
-            // ÉTAPE 8 : Calculer le secret partagé ECDH
+            // ÉTAPE 9 : Calculer le secret partagé ECDH
+            KeyFactory kf = KeyFactory.getInstance("EC");
             PublicKey otherEphemeralPublic = kf.generatePublic(
                 new X509EncodedKeySpec(otherEphemeralKeyBytes));
             KeyAgreement keyAgreement = KeyAgreement.getInstance("ECDH");
@@ -106,7 +117,7 @@ public class Interceptor {
             keyAgreement.doPhase(otherEphemeralPublic, true);
             byte[] sharedSecret = keyAgreement.generateSecret();
 
-            // ÉTAPE 9 : Dériver la clé AES-256 via SHA-256
+            // ÉTAPE 10 : Dériver la clé AES-256 via SHA-256
             MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
             this.aesKey = new SecretKeySpec(sha256.digest(sharedSecret), "AES");
 
@@ -159,24 +170,21 @@ public class Interceptor {
     private PrivateKey loadPrivateKey(String path) throws Exception {
         String pem = new String(Files.readAllBytes(Paths.get(path)));
         if (!pem.contains("BEGIN PRIVATE KEY")) {
-            throw new Exception("Format PKCS8 requis. " +
-                "Utilise: openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256");
+            throw new Exception("Format PKCS8 requis.");
         }
         String base64 = pem
             .replace("-----BEGIN PRIVATE KEY-----", "")
             .replace("-----END PRIVATE KEY-----", "")
             .replaceAll("\\s", "");
         KeyFactory kf = KeyFactory.getInstance("EC");
-        return kf.generatePrivate(new PKCS8EncodedKeySpec(Base64.getDecoder().decode(base64)));
+        return kf.generatePrivate(
+            new PKCS8EncodedKeySpec(Base64.getDecoder().decode(base64)));
     }
 
-    private PublicKey loadPublicKey(String path) throws Exception {
-        String pem = new String(Files.readAllBytes(Paths.get(path)));
-        String base64 = pem
-            .replace("-----BEGIN PUBLIC KEY-----", "")
-            .replace("-----END PUBLIC KEY-----", "")
-            .replaceAll("\\s", "");
-        KeyFactory kf = KeyFactory.getInstance("EC");
-        return kf.generatePublic(new X509EncodedKeySpec(Base64.getDecoder().decode(base64)));
+    private X509Certificate loadCertificate(String path) throws Exception {
+        try (InputStream is = new FileInputStream(path)) {
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            return (X509Certificate) cf.generateCertificate(is);
+        }
     }
 }

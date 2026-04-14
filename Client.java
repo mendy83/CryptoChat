@@ -12,18 +12,19 @@ public class Client {
     private Interceptor interceptor;
     private volatile boolean running;
 
-    public Client(String privateKeyPath, String publicKeyPath) {
-        this.interceptor = new Interceptor(privateKeyPath, publicKeyPath);
+    public Client(String privateKeyPath, String myCertPath, String caCertPath) {
+        this.interceptor = new Interceptor(privateKeyPath, myCertPath, caCertPath);
         this.running = true;
     }
 
     public static void main(String[] args) {
-        if (args.length < 2) {
-            System.err.println("Usage: java Client <privateKeyPath> <publicKeyPath>");
+        if (args.length < 3) {
+            System.err.println("Usage: java Client <privateKey> <myCert> <caCert>");
+            System.err.println("Example: java Client client1_private.pem client1_cert.pem ca_cert.pem");
             System.exit(1);
         }
         System.out.println("Starting client ...");
-        Client client = new Client(args[0], args[1]);
+        Client client = new Client(args[0], args[1], args[2]);
         client.start();
     }
 
