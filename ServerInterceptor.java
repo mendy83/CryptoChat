@@ -1,96 +1,78 @@
-import javax.crypto.*;
-import javax.crypto.spec.*;
-import java.security.*;
-import java.security.spec.*;
-import java.util.Base64;
-
 public class ServerInterceptor {
 
-    private static final int GCM_TAG_LENGTH = 128;
-    private static final int GCM_IV_LENGTH = 12;
+    // Mode d'attaque : changer ici pour tester les différentes attaques
+    // "HONEST"      → relais honnête, tout fonctionne normalement
+    // "REPLAY"      → rejoue le premier message plusieurs fois
+    // "DROP"        → supprime certains messages
+    private static final String ATTACK_MODE = "REPLAY";
 
-    // Suivi du handshake
-    // Ordre des messages par client : cert → clé éphémère → signature
-    private boolean gotCertClient1 = false, gotCertClient2 = false;
-    private boolean gotEphemeralClient1 = false, gotEphemeralClient2 = false;
+    // Pour l'attaque par rejeu : on stocke le premier message
+    private String firstMessageFromClient1 = null;
     private boolean handshakeDone = false;
+    private int messageCount = 0;
+
+    // Suivi du handshake (6 messages : cert + clé eph + sig pour chaque client)
+    private int handshakeMessages = 0;
 
     public ServerInterceptor() {
-        System.out.println("[Server] MITM Attack mode - Certificate attack (will be detected)");
-        System.out.println("[MITM] Cannot forge certificates without CA private key.");
+        System.out.println("[Server] Mode: " + ATTACK_MODE);
     }
 
     public String onMessageRelay(String message, int fromClient, int toClient) {
-        try {
-            if (!handshakeDone) {
-                return interceptHandshake(message, fromClient, toClient);
+
+        // Les 6 premiers messages sont le handshake → on ne touche pas
+        if (handshakeMessages < 6) {
+            handshakeMessages++;
+            if (handshakeMessages == 6) {
+                handshakeDone = true;
+                System.out.println("[Server] Handshake complete. Starting attack: "
+                    + ATTACK_MODE);
             }
-            // Si on arrive ici c'est que le handshake a réussi honnêtement
-            // L'attaquant ne peut pas déchiffrer les messages
-            System.out.println("[MITM] Message relayed (encrypted - cannot read).");
-            return message;
-        } catch (Exception e) {
-            System.out.println("[MITM] Error: " + e.getMessage());
-            return message;
-        }
-    }
-
-    private String interceptHandshake(String message, int fromClient, int toClient) {
-
-        // ── CERTIFICAT Client 1 → Client 2 ───────────────────────────────────
-        if (fromClient == 1 && !gotCertClient1) {
-            gotCertClient1 = true;
-            System.out.println("[MITM] Got certificate from Client 1.");
-            System.out.println("[MITM] Cannot forge a valid CA-signed certificate.");
-            System.out.println("[MITM] Forced to relay original certificate.");
-            // On ne peut que relayer le vrai certificat
-            // Mais alors on ne pourra pas signer les clés éphémères substituées
+            System.out.println("[Server] Handshake msg " + handshakeMessages + "/6 relayed.");
             return message;
         }
 
-        // ── CERTIFICAT Client 2 → Client 1 ───────────────────────────────────
-        if (fromClient == 2 && !gotCertClient2) {
-            gotCertClient2 = true;
-            System.out.println("[MITM] Got certificate from Client 2.");
-            System.out.println("[MITM] Forced to relay original certificate.");
-            return message;
-        }
+        // Phase messages
+        messageCount++;
 
-        // ── CLÉ ÉPHÉMÈRE Client 1 → Client 2 ─────────────────────────────────
-        if (fromClient == 1 && gotCertClient1 && !gotEphemeralClient1) {
-            gotEphemeralClient1 = true;
-            System.out.println("[MITM] Got ephemeral key from Client 1.");
-            System.out.println("[MITM] Could replace it, but signature would fail.");
-            System.out.println("[MITM] Client 2 would detect: wrong signature!");
-            // Si on remplace la clé éphémère, on ne peut pas produire
-            // une signature valide car on n'a pas la clé privée de Client 1
-            // → Client 2 rejetterait la connexion
-            return message;
-        }
+        switch (ATTACK_MODE) {
 
-        // ── CLÉ ÉPHÉMÈRE Client 2 → Client 1 ─────────────────────────────────
-        if (fromClient == 2 && gotCertClient2 && !gotEphemeralClient2) {
-            gotEphemeralClient2 = true;
-            System.out.println("[MITM] Got ephemeral key from Client 2.");
-            System.out.println("[MITM] Same problem: cannot forge signature.");
-            return message;
-        }
+            case "HONEST":
+                System.out.println("[Server] Relaying message " + messageCount);
+                return message;
 
-        // ── SIGNATURE Client 1 ────────────────────────────────────────────────
-        if (fromClient == 1 && gotEphemeralClient1 && !handshakeDone) {
-            System.out.println("[MITM] Got signature from Client 1 → relaying.");
-            System.out.println("[MITM] ATTACK COMPLETELY BLOCKED by certificates!");
-            System.out.println("[MITM] Clients communicate securely without knowing we exist.");
-            handshakeDone = true;
-            return message;
-        }
+            case "REPLAY":
+                // On stocke le premier message de Client 1
+                if (fromClient == 1 && firstMessageFromClient1 == null) {
+                    firstMessageFromClient1 = message;
+                    System.out.println("[Server] Stored first message for replay attack.");
+                }
+                // Au 3ème message, on rejoue le premier à la place
+                if (messageCount == 3 && firstMessageFromClient1 != null) {
+                    System.out.println("==========================================");
+                    System.out.println("[REPLAY ATTACK] Replaying first message!");
+                    System.out.println("[REPLAY] Original message: " + message);
+                    System.out.println("[REPLAY] Sending instead:  " + firstMessageFromClient1);
+                    System.out.println("==========================================");
+                    return firstMessageFromClient1;
+                }
+                System.out.println("[Server] Relaying message " + messageCount);
+                return message;
 
-        // ── SIGNATURE Client 2 ────────────────────────────────────────────────
-        if (fromClient == 2 && gotEphemeralClient2) {
-            System.out.println("[MITM] Got signature from Client 2 → relaying.");
-            return message;
-        }
+            case "DROP":
+                // On supprime les messages 2 et 3
+                if (messageCount == 2 || messageCount == 3) {
+                    System.out.println("==========================================");
+                    System.out.println("[DROP ATTACK] Dropping message " + messageCount + "!");
+                    System.out.println("[DROP] Message suppressed: " + message);
+                    System.out.println("==========================================");
+                    return null; // null = ne pas relayer
+                }
+                System.out.println("[Server] Relaying message " + messageCount);
+                return message;
 
-        return message;
+            default:
+                return message;
+        }
     }
 }

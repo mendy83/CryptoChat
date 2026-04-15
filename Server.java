@@ -113,7 +113,8 @@ public class Server {
                     // Only send the message if the interceptor didn't drop it
                     if (interceptedMessage != null) {
                         client.sendMessage(interceptedMessage);
-                    } else {
+                    } 
+                    else {
                         // Message was dropped by the interceptor
                         System.out.println("[Server] Message from Client " +
                             sender.getClientId() + " was dropped by interceptor");
